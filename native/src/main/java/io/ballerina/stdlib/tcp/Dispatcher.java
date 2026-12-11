@@ -53,11 +53,18 @@ public class Dispatcher {
     private static final AttributeKey<SerialDispatchQueue> DISPATCH_QUEUE =
             AttributeKey.valueOf("ballerina.tcp.serialDispatchQueue");
 
+    // Back-pressure: when the received bytes that the service has not finished processing reach the high-water mark,
+    // reading from the socket is paused. It resumes when they drop to the low-water mark. The TCP receive window then
+    // fills up and the sender is slowed down instead of the data piling up in memory.
+    private static final long PENDING_BYTES_HIGH_WATER_MARK = 1024 * 1024;
+    private static final long PENDING_BYTES_LOW_WATER_MARK = PENDING_BYTES_HIGH_WATER_MARK / 2;
+
     private static void invokeOnBytes(TcpService tcpService, ByteBuf buffer, Channel channel, Type[] parameterTypes) {
         try {
+            int receivedBytes = buffer.readableBytes();
             Object[] params = getOnBytesSignature(buffer, channel, tcpService, parameterTypes);
             BObject connService = tcpService.getConnectionService();
-            invokeOrderedCall(connService, Constants.ON_BYTES, tcpService, channel, true, params);
+            invokeOrderedCall(connService, Constants.ON_BYTES, tcpService, channel, true, receivedBytes, params);
         } catch (BError e) {
             Dispatcher.invokeOnError(tcpService, e.getMessage());
         }
@@ -163,20 +170,27 @@ public class Dispatcher {
      * @param channel           the connection whose calls must stay ordered
      * @param sendReturnedBytes whether a {@code byte[]} returned by the method is written back to the channel
      *                          ({@code onBytes}) or ignored ({@code onClose})
+     * @param receivedBytes     the number of received bytes the call holds, used for back-pressure
      */
     private static void invokeOrderedCall(BObject balService, String methodName, TcpService tcpService,
-                                          Channel channel, boolean sendReturnedBytes, Object[] params) {
+                                          Channel channel, boolean sendReturnedBytes, int receivedBytes,
+                                          Object[] params) {
         Objects.requireNonNull(channel, "channel is required to keep the calls of a connection ordered");
         Channel resultChannel = sendReturnedBytes ? channel : null;
         getDispatchQueue(channel).submit(
-                () -> callService(balService, methodName, tcpService, resultChannel, false, params));
+                () -> callService(balService, methodName, tcpService, resultChannel, false, params), receivedBytes);
     }
 
     private static SerialDispatchQueue getDispatchQueue(Channel channel) {
         Attribute<SerialDispatchQueue> attribute = channel.attr(DISPATCH_QUEUE);
         SerialDispatchQueue queue = attribute.get();
         if (queue == null) {
-            queue = new SerialDispatchQueue();
+            queue = new SerialDispatchQueue(PENDING_BYTES_HIGH_WATER_MARK, PENDING_BYTES_LOW_WATER_MARK,
+                    // Called on the event loop (the thread that reads from the socket).
+                    () -> TcpListener.pauseRead(channel),
+                    // Called on the draining thread; reading must be resumed from the event loop, after a pause that
+                    // may still be running there.
+                    () -> channel.eventLoop().execute(() -> TcpListener.resumeRead(channel)));
             SerialDispatchQueue existing = attribute.setIfAbsent(queue);
             if (existing != null) {
                 queue = existing;
@@ -234,7 +248,7 @@ public class Dispatcher {
             if (methodType != null) {
                 Object[] params = {};
                 BObject balService = tcpService.getConnectionService();
-                invokeOrderedCall(balService, Constants.ON_CLOSE, tcpService, channel, false, params);
+                invokeOrderedCall(balService, Constants.ON_CLOSE, tcpService, channel, false, 0, params);
             }
         } catch (BError e) {
             Dispatcher.invokeOnError(tcpService, e.getMessage());
