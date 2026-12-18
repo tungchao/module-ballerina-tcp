@@ -101,45 +101,67 @@ final class SerialDispatchQueue {
     }
 
     private void drain() {
-        while (true) {
-            Entry next;
-            synchronized (this) {
-                next = tasks.peek();
-                if (next == null) {
+        boolean emptied = false;
+        try {
+            while (true) {
+                Entry next;
+                synchronized (this) {
+                    next = tasks.peek();
+                    if (next == null) {
+                        draining = false;
+                        emptied = true;
+                        return;
+                    }
+                }
+                try {
+                    next.task().run();
+                } catch (Exception e) {
+                    // The tasks submitted by the Dispatcher already handle their own errors, so this is unexpected.
+                    // Log it through the module logger and keep draining: one failed task must not block the rest
+                    // of the connection.
+                    log.error("Error while dispatching TCP callback", e);
+                } finally {
+                    completeHead();
+                }
+            }
+        } finally {
+            if (!emptied) {
+                // An Error escaped the loop. Let the next submit start a new drain loop instead of leaving the queue
+                // marked as draining forever.
+                synchronized (this) {
                     draining = false;
-                    return;
                 }
             }
-            try {
-                next.task().run();
-            } catch (Throwable t) {
-                // The tasks submitted by the Dispatcher already handle their own errors, so this is unexpected.
-                // Log it through the module logger and keep draining: one failed task must not block the rest of
-                // the connection.
-                log.error("Error while dispatching TCP callback", t);
+        }
+    }
+
+    /**
+     * Removes the task that has just run and releases its bytes. Only the drain loop removes tasks, so the head is
+     * the task that has just run. The bytes stay counted until the task has completed, because it still holds them.
+     */
+    private void completeHead() {
+        boolean reachedLowWater = false;
+        synchronized (this) {
+            Entry finished = tasks.poll();
+            if (finished != null) {
+                pendingWeight -= finished.weight();
             }
-            boolean reachedLowWater = false;
-            synchronized (this) {
-                // The bytes stay counted until the task has completed, because the task still holds them.
-                tasks.poll();
-                pendingWeight -= next.weight();
-                if (paused && pendingWeight <= lowWaterMark) {
-                    paused = false;
-                    reachedLowWater = true;
-                }
+            if (paused && pendingWeight <= lowWaterMark) {
+                paused = false;
+                reachedLowWater = true;
             }
-            if (reachedLowWater) {
-                runCallback(onLowWater);
-            }
+        }
+        if (reachedLowWater) {
+            runCallback(onLowWater);
         }
     }
 
     private static void runCallback(Runnable callback) {
         try {
             callback.run();
-        } catch (Throwable t) {
+        } catch (Exception e) {
             // A failing callback (for example, the event loop was already shut down) must not stop the queue.
-            log.error("Error while applying back-pressure on a TCP connection", t);
+            log.error("Error while applying back-pressure on a TCP connection", e);
         }
     }
 }

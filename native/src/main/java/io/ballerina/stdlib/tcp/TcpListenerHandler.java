@@ -30,7 +30,7 @@ import java.util.LinkedList;
 public class TcpListenerHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     private final TcpService tcpService;
-    private LinkedList<WriteFlowController> writeFlowControllers = new LinkedList<>();
+    private final LinkedList<WriteFlowController> writeFlowControllers = new LinkedList<>();
 
     public TcpListenerHandler(TcpService tcpService) {
         this.tcpService = tcpService;

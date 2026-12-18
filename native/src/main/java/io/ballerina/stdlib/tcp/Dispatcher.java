@@ -56,7 +56,7 @@ public class Dispatcher {
     // Back-pressure: when the received bytes that the service has not finished processing reach the high-water mark,
     // reading from the socket is paused. It resumes when they drop to the low-water mark. The TCP receive window then
     // fills up and the sender is slowed down instead of the data piling up in memory.
-    private static final long PENDING_BYTES_HIGH_WATER_MARK = 1024 * 1024;
+    private static final long PENDING_BYTES_HIGH_WATER_MARK = 1024L * 1024;
     private static final long PENDING_BYTES_LOW_WATER_MARK = PENDING_BYTES_HIGH_WATER_MARK / 2;
 
     private static void invokeOnBytes(TcpService tcpService, ByteBuf buffer, Channel channel, Type[] parameterTypes) {
