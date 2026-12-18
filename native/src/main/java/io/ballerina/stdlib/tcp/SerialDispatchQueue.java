@@ -126,10 +126,17 @@ final class SerialDispatchQueue {
             }
         } finally {
             if (!emptied) {
-                // An Error escaped the loop. Let the next submit start a new drain loop instead of leaving the queue
-                // marked as draining forever.
+                // An Error escaped the loop. The task that failed has already been removed, so a new drain loop makes
+                // progress. Restart it if tasks are still queued: for a closed connection no later submit would
+                // start it, and a queued onClose would never run. The check and the restart are done under the lock,
+                // so that two drain loops never run at the same time.
+                boolean restart;
                 synchronized (this) {
-                    draining = false;
+                    restart = !tasks.isEmpty();
+                    draining = restart;
+                }
+                if (restart) {
+                    Thread.startVirtualThread(this::drain);
                 }
             }
         }
